@@ -22,6 +22,7 @@
 | 大模型对话（OpenAI 兼容，支持流式） | `client.chat.completions`、`client.chat.stream` |
 | 拍照翻译 | `client.image.translate` |
 | 长音频转写（含摘要） | `client.transcription.*` |
+| 文档对话 | `client.document.upload` + `chat` |
 | 实时语音翻译 / 语音对话 | `client.voiceSession` |
 | 双屏互译（一台设备两块屏幕） | `client.dualScreenSession` |
 | 按住说话 | `client.pushToTalkSession` |
@@ -50,7 +51,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.xfusion.sdk:xf-sdk-core:0.6.6")
+    implementation("com.xfusion.sdk:xf-sdk-core:0.6.7")
 }
 ```
 
@@ -71,7 +72,7 @@ Xcode → File → Add Package Dependencies，填：
 https://github.com/JieChengLiu/xf-sdk
 ```
 
-版本选 `0.6.6` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
+版本选 `0.6.7` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
 
 ## 快速开始
 
@@ -253,6 +254,33 @@ for try await chunk in client.transcription.chat(taskId, messages: [.user("会�
     if let delta = chunk.delta { reply += delta }
 }
 ```
+
+### 文档对话
+
+先上传文档拿 `documentId`（24 小时有效），再针对文档内容多轮问答，SSE 流式返回，事件同 `chat.stream`。文件名必须带正确的扩展名，服务端按扩展名判断格式；单文件最大 10 MB。
+
+```kotlin
+val doc = client.document.upload(File(dir, "contract.docx")).execute()
+client.document.chat(doc.documentId, listOf(ChatMessage.user("交付日期是什么时候？")), prompt = "回答简洁，列出原文依据",
+    listener = object : ChatStreamListener {
+        override fun onDelta(text: String) { append(text) }   // 回答里的 [L12] 是引用的文档行号
+        override fun onComplete() {}
+        override fun onError(error: XfException) { showError(error) }
+    })
+```
+
+```swift
+let doc = try await client.document.upload(fileURL: contractURL)
+var answer = ""
+for try await chunk in client.document.chat(doc.documentId, messages: [.user("交付日期是什么时候？")]) {
+    if let delta = chunk.delta { answer += delta }
+}
+```
+
+- 支持 UTF-8 的 TXT、JSON、MD / Markdown、CSV、TSV / TAB，以及 DOCX、XLSX、PPTX；不支持 PDF、旧版 DOC / XLS / PPT、加密文件、扫描件和图片里的文字。
+- 和 `transcription.chat` 一样无状态，每轮带上完整历史，最后一条必须是 `user`，最多 40 条；`prompt` 可选。
+- documentId 绑定上传时的设备 / API Key，换身份或过期都返回 `serverCode == 404`，需要重新上传；对话不会延长有效期。正文超过 120000 字符时提问返回 413。
+- 文档不存在或已过期（404）、超出大小 / 内容限制（413）、格式不支持（415）、参数错误（400）都是 `INVALID_REQUEST`，看 `serverCode` 和 message 区分。
 
 ## 语音会话
 
@@ -564,7 +592,13 @@ GitHub 仓库 https://github.com/JieChengLiu/xf-sdk 里：
 
 ## 版本
 
-当前版本 `0.6.6`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+当前版本 `0.6.7`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+
+### 0.6.7
+
+- 新增 `client.document`（Android / iOS）：`upload` + `chat`，上传文档拿 `documentId`（24 小时有效），再针对文档内容多轮问答，SSE 流式返回，事件同 `chat.stream`。
+- 服务端返回 404（资源不存在或已过期）、413（超出大小 / 内容限制）、415（格式不支持）时，`kind` 归为 `INVALID_REQUEST`（以前是 `SERVER_ERROR`）；额度用完时即使 HTTP 状态是 429 也报 `QUOTA_EXCEEDED`，不再按限流自动重发。
+- 都是新增的方法，现有调用不用改。
 
 ### 0.6.6
 

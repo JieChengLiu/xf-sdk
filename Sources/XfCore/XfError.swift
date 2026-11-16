@@ -80,7 +80,8 @@ public struct XfError: Error, CustomStringConvertible {
             kind = .signatureInvalid
         } else if message.contains("Quota exceeded") {
             kind = .quotaExceeded
-        } else if code == 400 {
+        } else if code == 400 || code == 404 || code == 413 || code == 415 {
+            // 404 资源不存在或已过期（如文档对话的 documentId，需重新上传），413 超限，415 格式不支持
             kind = .invalidRequest
         } else if code == 401 {
             kind = .signatureInvalid

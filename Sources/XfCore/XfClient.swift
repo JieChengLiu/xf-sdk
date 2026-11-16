@@ -66,6 +66,8 @@ public final class XfClient {
     public let image: ImageTranslateAPI
     let personalVoice: PersonalVoiceAPI
     public let transcription: TranscriptionAPI
+    /// 文档翻译（同步返回译文文件）、文档上传与对话
+    public let document: DocumentAPI
     public let device: DeviceAPI
 
     private let config: Config
@@ -86,6 +88,7 @@ public final class XfClient {
         image = ImageTranslateAPI(transport: transport)
         personalVoice = PersonalVoiceAPI(transport: transport)
         transcription = TranscriptionAPI(transport: transport, chat: chatAPI)
+        document = DocumentAPI(transport: transport, chat: chatAPI)
         device = DeviceAPI(transport: transport)
     }
 

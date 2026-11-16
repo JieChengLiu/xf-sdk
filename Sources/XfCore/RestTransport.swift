@@ -77,11 +77,59 @@ final class RestTransport {
     /// 服务端限流（HTTP 429）时请求没有被处理，按 Retry-After 等待后换新签名重发，最多 `maxRateLimitRetries` 次；
     /// 要求等待超过 `maxAutoWaitSeconds` 秒时不等，直接抛 `.rateLimited`，由接入方安排下一次调用。
     func result(_ request: URLRequest) async throws -> Any? {
+        try await withRetries { try await self.resultOnce(request) }
+    }
+
+    /// 返回文件本身的接口（文档翻译）：成功是 HTTP 200 + 响应体，失败是非 200 + Result JSON。
+    /// 不能看 Content-Type：译 JSON 文件时成功响应也是 application/json。重试规则同 `result`。
+    func binary(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withRetries { try await self.binaryOnce(request) }
+    }
+
+    private func binaryOnce(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await send(signed(request))
+        clock.observe(response: response)
+        guard let http = response as? HTTPURLResponse else {
+            throw XfError(kind: .protocol, message: "not an HTTP response")
+        }
+        if http.statusCode == Self.successCode { return (data, http) }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw Self.nonJSONError(data, http: http)
+        }
+        let code = (json["code"] as? NSNumber)?.intValue ?? http.statusCode
+        guard code != Self.successCode else {
+            // 与 Android 一致：非 200 却带成功信封，按协议异常处理
+            throw XfError(kind: .protocol, message: "document translate failed: HTTP \(http.statusCode)", serverCode: http.statusCode)
+        }
+        throw Self.resultError(code: code, message: json["message"] as? String ?? "HTTP \(http.statusCode)", http: http)
+    }
+
+    /// Result 信封里的失败归类。文档接口额度用完也回 HTTP 429（不带 Retry-After），那不是短时限流，不能自动重发
+    static func resultError(code: Int?, message: String, http: HTTPURLResponse?) -> XfError {
+        if (http?.statusCode == tooManyRequests || code == tooManyRequests) && !message.contains("Quota exceeded") {
+            return XfError.rateLimited(message, retryAfterSeconds: retryAfterSeconds(http))
+        }
+        return XfError.fromServer(code: code, message: message)
+    }
+
+    /// 响应体不是 JSON 对象（网关错误页等）
+    static func nonJSONError(_ data: Data, http: HTTPURLResponse?) -> XfError {
+        let text = String(data: data.prefix(200), encoding: .utf8) ?? ""
+        if let http = http, http.statusCode == tooManyRequests {
+            return XfError.rateLimited("HTTP 429: \(text)", retryAfterSeconds: retryAfterSeconds(http))
+        }
+        if let http = http, !(200..<300).contains(http.statusCode) {
+            return XfError(kind: .serverError, message: "HTTP \(http.statusCode): \(text)", serverCode: http.statusCode)
+        }
+        return XfError(kind: .protocol, message: "response is not a JSON object: \(text)")
+    }
+
+    private func withRetries<T>(_ operation: () async throws -> T) async throws -> T {
         var skewRetried = false
         var rateLimitRetries = 0
         while true {
             do {
-                return try await resultOnce(request)
+                return try await operation()
             } catch let error as XfError where error.kind == .clockSkew && !skewRetried {
                 skewRetried = true
             } catch let error as XfError where error.kind == .rateLimited
@@ -119,11 +167,7 @@ final class RestTransport {
         let (json, http) = try await jsonObjectAndResponse(signed(request))
         let code = (json["code"] as? NSNumber)?.intValue
         guard code == Self.successCode else {
-            let message = json["message"] as? String ?? "unknown error"
-            if http?.statusCode == Self.tooManyRequests || code == Self.tooManyRequests {
-                throw XfError.rateLimited(message, retryAfterSeconds: Self.retryAfterSeconds(http))
-            }
-            throw XfError.fromServer(code: code, message: message)
+            throw Self.resultError(code: code, message: json["message"] as? String ?? "unknown error", http: http)
         }
         let data = json["data"]
         return data is NSNull ? nil : data
@@ -141,14 +185,7 @@ final class RestTransport {
         if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             return (json, http)
         }
-        let text = String(data: data.prefix(200), encoding: .utf8) ?? ""
-        if let http = http, http.statusCode == Self.tooManyRequests {
-            throw XfError.rateLimited("HTTP 429: \(text)", retryAfterSeconds: Self.retryAfterSeconds(http))
-        }
-        if let http = http, !(200..<300).contains(http.statusCode) {
-            throw XfError(kind: .serverError, message: "HTTP \(http.statusCode): \(text)", serverCode: http.statusCode)
-        }
-        throw XfError(kind: .protocol, message: "response is not a JSON object: \(text)")
+        throw Self.nonJSONError(data, http: http)
     }
 
     // URLSession.data(for:) 要 iOS 15，这里自己包一层以支持 iOS 13
@@ -196,7 +233,10 @@ struct MultipartForm {
     }
 
     mutating func add(_ name: String, fileName: String, contentType: String, data: Data) {
-        let header = "Content-Disposition: form-data; name=\"\(name)\"; filename=\"\(fileName)\"\r\n"
+        // 与 OkHttp 一致：引号和换行转义成 %22 / %0D / %0A，否则文件名里的 " 或换行会破坏 multipart 头
+        let escaped = fileName.replacingOccurrences(of: "\"", with: "%22")
+            .replacingOccurrences(of: "\r", with: "%0D").replacingOccurrences(of: "\n", with: "%0A")
+        let header = "Content-Disposition: form-data; name=\"\(name)\"; filename=\"\(escaped)\"\r\n"
             + "Content-Type: \(contentType)\r\n\r\n"
         parts.append((header, data))
     }
