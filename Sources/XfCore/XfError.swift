@@ -38,6 +38,19 @@ public struct XfError: Error, CustomStringConvertible {
     public let underlying: Error?
     /// `rateLimited` 时服务端要求的等待秒数（Retry-After），其他情况为 nil
     public let retryAfterSeconds: Int?
+    /// 反馈问题用的标识，向我们报障时带上即可直接查到服务端日志。拿不到时为 nil。
+    /// - requestId：REST 调用失败时服务端响应头 X-Request-Id
+    /// - connectionId：语音会话失败时这条连接的 ID（与 `StreamSession.connectionId` 相同）
+    /// - traceId：语音会话配置阶段被拒时服务端给的本轮 ID，多数情况下为 nil
+    public internal(set) var requestId: String?
+    public internal(set) var connectionId: String?
+    public internal(set) var traceId: String?
+    /// 语音会话握手被拒（HTTP 401）时服务端给的具体原因，取自响应头 X-Auth-Error-Code，其他情况为 nil。
+    /// 握手被拒时 `kind` 一律是 `.signatureInvalid`，要区分原因看这个字段：
+    /// MISSING_PARAMS、TIMESTAMP_INVALID、TIMESTAMP_EXPIRED（设备时间不准）、DEVICE_NOT_FOUND、DEVICE_INACTIVE、
+    /// DEVICE_EXPIRED、MAC_MISMATCH、PRODUCT_NOT_FOUND、PRODUCT_DISABLED、SECRET_NOT_CONFIGURED、SIGNATURE_INVALID、
+    /// NONCE_REPLAY、API_KEY_INVALID、SERVER_BUSY、INTERNAL_ERROR。服务端以后可能新增取值，未知值按 SIGNATURE_INVALID 处理即可。
+    public internal(set) var authErrorCode: String?
 
     public init(kind: Kind, message: String, serverCode: Int? = nil, underlying: Error? = nil, retryAfterSeconds: Int? = nil) {
         self.kind = kind
@@ -49,7 +62,26 @@ public struct XfError: Error, CustomStringConvertible {
 
     public var description: String {
         "XfError(kind: \(kind), serverCode: \(serverCode.map(String.init) ?? "nil"), message: \(message)"
-            + (retryAfterSeconds.map { ", retryAfterSeconds: \($0)" } ?? "") + ")"
+            + (retryAfterSeconds.map { ", retryAfterSeconds: \($0)" } ?? "")
+            + (requestId.map { ", requestId: \($0)" } ?? "")
+            + (connectionId.map { ", connectionId: \($0)" } ?? "")
+            + (traceId.map { ", traceId: \($0)" } ?? "")
+            + (authErrorCode.map { ", authErrorCode: \($0)" } ?? "") + ")"
+    }
+
+    /// 补上还没有的标识（已有的不覆盖）
+    func withIds(requestId: String? = nil, connectionId: String? = nil, traceId: String? = nil) -> XfError {
+        var copy = self
+        if copy.requestId == nil { copy.requestId = requestId }
+        if copy.connectionId == nil { copy.connectionId = connectionId }
+        if copy.traceId == nil { copy.traceId = traceId }
+        return copy
+    }
+
+    /// 是 XfError 就补上标识，其他错误原样返回
+    static func tag(_ error: Error, requestId: String? = nil, connectionId: String? = nil, traceId: String? = nil) -> Error {
+        guard let xf = error as? XfError else { return error }
+        return xf.withIds(requestId: requestId, connectionId: connectionId, traceId: traceId)
     }
 
     static func rateLimited(_ message: String, retryAfterSeconds: Int?) -> XfError {

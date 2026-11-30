@@ -17,9 +17,18 @@ public final class ChatAPI {
         body["stream"] = false
         let urlRequest = try transport.jsonRequest("trans/v1/chat/completions", body: body)
         do {
-            return try Self.checkCompletion(try await transport.jsonObject(transport.signed(urlRequest)))
+            return try await completionOnce(urlRequest)
         } catch let error as XfError where error.kind == .clockSkew {
-            return try Self.checkCompletion(try await transport.jsonObject(transport.signed(urlRequest)))
+            return try await completionOnce(urlRequest)
+        }
+    }
+
+    private func completionOnce(_ urlRequest: URLRequest) async throws -> [String: Any] {
+        let (json, http) = try await transport.jsonObjectAndResponse(transport.signed(urlRequest))
+        do {
+            return try Self.checkCompletion(json)
+        } catch {
+            throw XfError.tag(error, requestId: RestTransport.requestId(http))
         }
     }
 
@@ -115,6 +124,7 @@ final class SSEReader: NSObject, URLSessionDataDelegate {
     private var finished = false
     private let expectedChoices: Int
     private var completedChoices: Set<Int> = []
+    private var requestId: String?
 
     init(continuation: AsyncThrowingStream<ChatChunk, Error>.Continuation, expectedChoices: Int = 1) {
         self.continuation = continuation
@@ -124,6 +134,7 @@ final class SSEReader: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        requestId = RestTransport.requestId(response)
         isEventStream = contentType.contains("text/event-stream")
         completionHandler(.allow)
     }
@@ -198,7 +209,7 @@ final class SSEReader: NSObject, URLSessionDataDelegate {
         guard !finished else { return }
         finished = true
         if let error = error {
-            continuation.finish(throwing: error)
+            continuation.finish(throwing: XfError.tag(error, requestId: requestId))
         } else {
             continuation.finish()
         }

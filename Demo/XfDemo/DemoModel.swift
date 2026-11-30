@@ -237,8 +237,8 @@ final class DemoModel: ObservableObject {
         switch event {
         case .asrPartial(let text, _):
             partial = text
-        case .asrFinal(let text, _, _, _):
-            log("识别：\(text)")
+        case .asrFinal(let text, _, _, _, let captureComplete):
+            log(captureComplete ? "识别（整次合并）：\(text)" : "识别：\(text)")
         case .translation(_, let translated, _, _):
             log("译文：\(translated)")
         case .ttsAudio(_, _, let audio):
@@ -247,8 +247,8 @@ final class DemoModel: ObservableObject {
             player.flush()
         case .ready:
             log("会话就绪")
-        case .serverError(let message, let code):
-            log("服务端错误：\(message) code=\(code ?? "nil")")
+        case .serverError(let message, let code, let connectionId, let traceId):
+            log("服务端错误：\(message) code=\(code ?? "nil") connectionId=\(connectionId ?? "nil") traceId=\(traceId ?? "nil")")
         case .ttsEnd, .ttsComplete:
             break
         default:

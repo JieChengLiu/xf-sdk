@@ -23,12 +23,33 @@ public struct StreamConfig {
         case opus = "raw-opus"
     }
 
+    /// `location` 的坐标系。国内地图 SDK（高德、腾讯）拿到的一般是 GCJ02，百度是 BD09，GPS 原始坐标是 WGS84。
+    public enum CoordType: String {
+        case wgs84 = "WGS84"
+        case gcj02 = "GCJ02"
+        case bd09 = "BD09"
+    }
+
+    /// 设备位置，见 `location`
+    public struct Location: Equatable {
+        public var latitude: Double
+        public var longitude: Double
+        public var coordType: CoordType
+
+        public init(latitude: Double, longitude: Double, coordType: CoordType = .wgs84) {
+            self.latitude = latitude
+            self.longitude = longitude
+            self.coordType = coordType
+        }
+    }
+
     public var sourceLanguage: String?
     public var targetLanguage: String?
     public var asrProvider: String?
     public var speechProvider: String?
     public var chatProvider: String?
     public var multimodalProvider: String?
+    /// 对话模型可选 gpt-5.4-nano、gpt-5.4-mini、gpt-6-luna（需与写法完全一致），省略时用 gpt-5.4-nano；实时模型（multimodal / voiceLive）按已开通的设置。
     public var aiModel: String?
     public var systemPrompt: String?
     /// 非空即开启 TTS 播报
@@ -51,6 +72,9 @@ public struct StreamConfig {
     public var wordTimestamps: Bool?
     /// 客户端工具（仅 voiceChat），见 `ClientTool`
     public var tools: [ClientTool] = []
+    /// 设备位置（voiceChat / pushToTalk）。问路线、附近、天气、"我在哪"时服务端按这个位置回答；
+    /// 不传时只能按连接 IP 粗略定位，误差可能到城市级别，路线类问题会反问起点。只在建会话时生效。
+    public var location: Location?
     /// 客户端工具执行超时，服务端默认 2 秒，超时会断开连接
     public var toolTimeoutMs: Int?
     public var ext: [String: Any] = [:]
@@ -94,6 +118,10 @@ public struct StreamConfig {
         extJSON["enableSpeakerDiarization"] = speakerDiarization
         extJSON["wordTimestamps"] = wordTimestamps
         extJSON["pluginToolWaitTimeoutMs"] = toolTimeoutMs
+        if let location = location {
+            extJSON["location"] = ["latitude": location.latitude, "longitude": location.longitude,
+                                   "coord_type": location.coordType.rawValue] as [String: Any]
+        }
         extJSON.merge(ext) { _, new in new }
         if !extJSON.isEmpty { json["ext"] = extJSON }
 

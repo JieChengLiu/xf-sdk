@@ -138,7 +138,7 @@ public final class DualScreenSession: StreamSession {
     override func audioEvent(_ data: Data) -> StreamEvent? {
         guard let first = data.first else { return nil }
         guard let target = DualScreenSide(wireByte: first) else {
-            return .serverError(message: "audio frame has invalid side byte: \(first)", code: nil)
+            return .serverError(message: "audio frame has invalid side byte: \(first)", code: nil, connectionId: nil, traceId: nil)
         }
         sideLock.lock()
         var meta: [String: Any]?

@@ -474,7 +474,7 @@ class MainActivity : Activity() {
                     player.flush()
                 }
                 StreamEvent.Ready -> log("会话就绪")
-                is StreamEvent.ServerError -> log("服务端错误：${event.message} code=${event.code}")
+                is StreamEvent.ServerError -> log("服务端错误：${event.message} code=${event.code} connectionId=${event.connectionId} traceId=${event.traceId}")
                 StreamEvent.TtsEnd -> Unit
                 // object 事件没有自定义 toString，只打类名
                 else -> log("事件：" + event.toString().let { if ('@' in it) event.javaClass.simpleName else it })

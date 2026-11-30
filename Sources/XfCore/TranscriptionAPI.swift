@@ -192,6 +192,10 @@ public struct TranscriptionRequest {
     /// 由模型从后台启用的总结模板里自动选一个最匹配的（选中结果见 `TranscriptionSummary.templateSelection`），
     /// 需同时 needSummary；显式指定的模板类型或 summaryTemplate 优先
     public var autoSelectTemplate: Bool?
+    /// 传了 candidateLanguages 时的语种识别方式："continuous"（默认）逐句判断语种，适合多种语言大段交替，
+    /// 但逐句可能误判、语种切换处可能丢词；"single" 整个文件只判断一次语种，全程按这个语言转写，适合每段录音只有一种语言、
+    /// 事先不知道是哪种的场景。明确只说一种语言的录音直接传 sourceLanguage、不传 candidateLanguages 效果最好
+    public var languageIdMode: String?
 
     public init(taskName: String, sourceLanguage: String, audioFormat: String) {
         self.taskName = taskName
@@ -217,6 +221,7 @@ public struct TranscriptionRequest {
         json["wordTimestamps"] = wordTimestamps
         json["refineTranscript"] = refineTranscript
         json["autoSelectTemplate"] = autoSelectTemplate
+        json["languageIdMode"] = languageIdMode
         return json
     }
 
@@ -241,6 +246,7 @@ public struct TranscriptionRequest {
         if let v = wordTimestamps { fields.append(("wordTimestamps", String(v))) }
         if let v = refineTranscript { fields.append(("refineTranscript", String(v))) }
         if let v = autoSelectTemplate { fields.append(("autoSelectTemplate", String(v))) }
+        if let v = languageIdMode { fields.append(("languageIdMode", v)) }
         return fields
     }
 }

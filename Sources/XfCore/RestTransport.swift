@@ -10,6 +10,12 @@ final class RestTransport {
 
     private static let successCode = 200
     private static let tooManyRequests = 429
+    /// 服务端每个 REST 响应都带，失败时放进 `XfError.requestId`
+    static let requestIdHeader = "X-Request-Id"
+
+    static func requestId(_ response: URLResponse?) -> String? {
+        (response as? HTTPURLResponse)?.value(forHTTPHeaderField: requestIdHeader)
+    }
     /// 限流时最多自动重发几次
     static let maxRateLimitRetries = 2
     /// Retry-After 超过这个秒数就不自动等，交给接入方
@@ -89,6 +95,14 @@ final class RestTransport {
     private func binaryOnce(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await send(signed(request))
         clock.observe(response: response)
+        do {
+            return try Self.binaryResult(data, response)
+        } catch {
+            throw XfError.tag(error, requestId: Self.requestId(response))
+        }
+    }
+
+    private static func binaryResult(_ data: Data, _ response: URLResponse) throws -> (Data, HTTPURLResponse) {
         guard let http = response as? HTTPURLResponse else {
             throw XfError(kind: .protocol, message: "not an HTTP response")
         }
@@ -168,6 +182,7 @@ final class RestTransport {
         let code = (json["code"] as? NSNumber)?.intValue
         guard code == Self.successCode else {
             throw Self.resultError(code: code, message: json["message"] as? String ?? "unknown error", http: http)
+                .withIds(requestId: Self.requestId(http))
         }
         let data = json["data"]
         return data is NSNull ? nil : data
@@ -178,14 +193,14 @@ final class RestTransport {
         try await jsonObjectAndResponse(request).0
     }
 
-    private func jsonObjectAndResponse(_ request: URLRequest) async throws -> ([String: Any], HTTPURLResponse?) {
+    func jsonObjectAndResponse(_ request: URLRequest) async throws -> ([String: Any], HTTPURLResponse?) {
         let (data, response) = try await send(request)
         clock.observe(response: response)
         let http = response as? HTTPURLResponse
         if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             return (json, http)
         }
-        throw Self.nonJSONError(data, http: http)
+        throw Self.nonJSONError(data, http: http).withIds(requestId: Self.requestId(http))
     }
 
     // URLSession.data(for:) 要 iOS 15，这里自己包一层以支持 iOS 13

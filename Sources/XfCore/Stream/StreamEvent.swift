@@ -8,8 +8,10 @@ public enum StreamEvent {
     /// started：开始收音
     case started
     case asrPartial(text: String, language: String?)
-    /// speakerId：开启说话人分离时有值；wordTimings：开启逐词时间戳时有值
-    case asrFinal(text: String, language: String?, speakerId: String?, wordTimings: [WordTiming])
+    /// speakerId：开启说话人分离时有值；wordTimings：开启逐词时间戳时有值。
+    /// captureComplete：push-to-talk 松手后服务端下发的整次收音合并定稿，text 是这次按压的完整文本，
+    /// 应替换本轮已展示的分段定稿，而不是追加成新的一句。
+    case asrFinal(text: String, language: String?, speakerId: String?, wordTimings: [WordTiming], captureComplete: Bool)
     case translation(original: String, translated: String, sourceLanguage: String?, targetLanguage: String?)
     /// 大模型流式增量，客户端拼接显示
     case llmDelta(String)
@@ -35,8 +37,12 @@ public enum StreamEvent {
     case languageSwitched(sourceLanguage: String?, targetLanguage: String?, voiceName: String?)
     /// 模型调用客户端工具。注册了 `ClientTool` 的工具 SDK 会自动执行并回包，这个事件仅供展示 / 记录。
     case toolCalls([ToolCall])
-    /// 服务端在会话内报错，连接不一定断开
-    case serverError(message: String, code: String?)
+    /// 服务端在会话内报错，连接不一定断开。
+    /// 反馈问题时带上 connectionId（这条连接）和 traceId（出错的那一轮，不属于任何一轮的错误为 nil），
+    /// 服务端可以直接定位日志。SDK 本地产生的错误（如无法解析的消息）两者都为 nil。
+    case serverError(message: String, code: String?, connectionId: String?, traceId: String?)
+    /// 内置工具要设备执行的指令（type=device_command），如定闹钟、记日程、控制家居，见 `DeviceCommand`。
+    case deviceCommand(DeviceCommand)
     case other(type: String, payload: [String: Any])
     /// 双屏互译里属于某一侧的事件。side 是说话的一侧，targetSide 是译文显示和播放的一侧。
     /// event 是实际内容（`.asrFinal`、`.translation`、`.ttsAudio` 等），流式翻译的中间结果是
@@ -47,6 +53,21 @@ public enum StreamEvent {
         public let word: String
         public let startMs: Int64
         public let endMs: Int64
+    }
+
+    /// 内置工具下发给设备执行的指令。设备不回执，服务端只知道已下发。时间以 time_timestamp（毫秒）为准，time 是模型给出的文本，格式不固定。
+    ///
+    /// | cmd | arguments |
+    /// |---|---|
+    /// | self.set_alarm | time、time_timestamp（毫秒），说了提醒内容时有 label |
+    /// | self.schedule_assistant | time、time_timestamp、event、location、person、label（同 event） |
+    /// | self.smart_home_control | action、deviceType、deviceName、value |
+    public struct DeviceCommand {
+        public let cmd: String
+        public let taskId: Int64?
+        public let arguments: [String: Any]
+        /// 提醒内容（闹钟和日程都在 arguments.label），没有时为 nil
+        public var label: String? { arguments.str("label") }
     }
 
     static func parse(_ json: [String: Any]) -> StreamEvent? {
@@ -64,7 +85,8 @@ public enum StreamEvent {
                 speakerId: json.str("speakerId") ?? json.str("speakerTag"),
                 wordTimings: json.objects("wordTimings").map {
                     WordTiming(word: $0["word"] as? String ?? "", startMs: $0.int64("startMs") ?? 0, endMs: $0.int64("endMs") ?? 0)
-                }
+                },
+                captureComplete: json.bool("captureComplete") ?? false
             )
         case "translation_result":
             return .translation(original: json["original"] as? String ?? "", translated: json["translated"] as? String ?? "",
@@ -87,7 +109,12 @@ public enum StreamEvent {
             return .languageSwitched(sourceLanguage: json.str("sourceLanguage"), targetLanguage: json.str("targetLanguage"),
                                      voiceName: json.str("voiceName"))
         case "tool_call": return .toolCalls(ToolCall.parseAll(json))
-        case "error": return .serverError(message: json.str("message") ?? "unknown error", code: json.str("code"))
+        case "device_command":
+            return .deviceCommand(DeviceCommand(cmd: json.str("cmd") ?? "", taskId: json.int64("task_id"),
+                                                arguments: json["arguments"] as? [String: Any] ?? [:]))
+        case "error":
+            return .serverError(message: json.str("message") ?? "unknown error", code: json.str("code"),
+                                connectionId: json.str("connectionId"), traceId: json.str("traceId"))
         // pong 是心跳回包；tts_chunk 是二进制帧的元信息，由会话与后续二进制帧配对
         case "pong", "tts_chunk": return nil
         default: return .other(type: type, payload: json)

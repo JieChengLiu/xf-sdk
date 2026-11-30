@@ -36,6 +36,7 @@ public class StreamSession {
     private var ttsMeta: [[String: Any]] = []
     private var opusSeq: UInt32 = 0
     private var opusStreamStart: Date?
+    private var _connectionId: String?
 
     private static let maxPendingBytes = 2 * 1024 * 1024
     // 服务端 Netty 读空闲 120 秒断开，20 秒一次 ping 保活
@@ -66,6 +67,18 @@ public class StreamSession {
     public var currentState: State {
         lock.lock(); defer { lock.unlock() }
         return state
+    }
+
+    /// 服务端给这条连接的 ID，收到 configOk（`.ready`）后才有值，之前为 nil。
+    /// 反馈问题时带上它，服务端可以查到这条连接所有轮次的日志。
+    public var connectionId: String? {
+        lock.lock(); defer { lock.unlock() }
+        return _connectionId
+    }
+
+    private func recordConnectionId(_ json: [String: Any]) {
+        guard let id = json.str("connectionId") else { return }
+        lock.lock(); _connectionId = id; lock.unlock()
     }
 
     public func connect() {
@@ -215,15 +228,20 @@ public class StreamSession {
         switch message {
         case .string(let text):
             guard let json = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else {
-                continuation.yield(.serverError(message: "unparseable message: \(text.prefix(200))", code: nil))
+                continuation.yield(.serverError(message: "unparseable message: \(text.prefix(200))", code: nil,
+                                                connectionId: nil, traceId: nil))
                 return
             }
             switch json["type"] as? String {
-            case "configOk": onReady(task)
+            case "configOk":
+                recordConnectionId(json)
+                onReady(task)
             case "tts_chunk":
                 recordTTSMeta(json)
             case "error" where currentState == .connecting:
-                finish(XfError(kind: .protocol, message: json.str("message") ?? "session configuration failed"))
+                recordConnectionId(json)
+                finish(XfError(kind: .protocol, message: json.str("message") ?? "session configuration failed")
+                    .withIds(traceId: json.str("traceId")))
                 return
             default: break
             }
@@ -298,9 +316,13 @@ public class StreamSession {
             finish()
             return
         }
-        // 握手被拒：服务端回 401，具体原因只在服务端日志里
+        // 握手被拒：服务端回 401。URLSessionWebSocketTask 拿不到 body，具体原因看 X-Auth-Error-Code（旧服务端没有这个头）
         if let http = task.response as? HTTPURLResponse, http.statusCode == 401 {
-            finish(XfError(kind: .signatureInvalid, message: "handshake rejected", serverCode: 401, underlying: error))
+            let code = http.value(forHTTPHeaderField: "X-Auth-Error-Code").flatMap { $0.isEmpty ? nil : $0 }
+            var rejected = XfError(kind: .signatureInvalid, message: "handshake rejected" + (code.map { ": \($0)" } ?? ""),
+                                   serverCode: 401, underlying: error)
+            rejected.authErrorCode = code
+            finish(rejected)
             return
         }
         finish(XfError.network(error))
@@ -319,10 +341,11 @@ public class StreamSession {
         pingTask = nil
         let socket = task
         task = nil
+        let connectionId = _connectionId
         lock.unlock()
         ping?.cancel()
         socket?.cancel(with: error == nil ? .normalClosure : .goingAway, reason: nil)
-        if let error = error { continuation.finish(throwing: error) }
+        if let error = error { continuation.finish(throwing: XfError.tag(error, connectionId: connectionId)) }
         else { continuation.finish() }
     }
 }

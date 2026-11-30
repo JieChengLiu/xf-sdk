@@ -51,7 +51,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.xfusion.sdk:xf-sdk-core:0.6.7")
+    implementation("com.xfusion.sdk:xf-sdk-core:0.7.0")
 }
 ```
 
@@ -72,7 +72,7 @@ Xcode → File → Add Package Dependencies，填：
 https://github.com/JieChengLiu/xf-sdk
 ```
 
-版本选 `0.6.7` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
+版本选 `0.7.0` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
 
 ## 快速开始
 
@@ -201,10 +201,16 @@ val bilingual = TranscriptionRequest("会议", "zh-CN", "m4a", enableSpeakerDiar
 val template = JSONObject("""{"sections":[{"title":"客户需求","format":"bullet"},{"title":"下一步计划","instruction":"写明负责人和时间"}]}""")
 val custom = TranscriptionRequest("拜访", "zh-CN", "m4a", summaryTemplate = template, summaryModel = "gpt-6-luna")
 
+// 多语种录音：每段录音只有一种语言、事先不知道是哪种时用 single，整段只判断一次语种
+val multiLang = TranscriptionRequest("访谈", "zh-CN", "m4a",
+    candidateLanguages = listOf("zh-CN", "en-US", "ja-JP"), languageIdMode = "single")
+
 // 逐词时间戳：segments[i].words 是 [{text, startTime, endTime}]，用于播放时逐词高亮、点词跳播
 val karaoke = TranscriptionRequest("课堂", "zh-CN", "m4a", wordTimestamps = true)
 result.segments.forEach { seg -> seg.words?.forEach { w -> println("${w.startTime}-${w.endTime} ${w.text}") } }
 ```
+
+`languageIdMode`（iOS 同名）只在传了 `candidateLanguages` 时生效：`"continuous"`（默认）逐句判断语种，适合多种语言大段交替，但逐句可能误判、语种切换处可能丢词；`"single"` 整个文件只判断一次语种。明确只说一种语言的录音，直接传 `sourceLanguage`、不传 `candidateLanguages` 效果最好。
 
 `wordTimestamps`（iOS 同名，SDK 0.6.1 起支持）默认不开，只能在建任务时决定，没开的任务不能事后补取词级时间：JSON 不包含 `words`，SDK 中为 null / nil。`words[].startTime / endTime` 单位为秒，相对整段音频开头，保留两位小数；时间缺失时可为 null。词跟 `text` 一致，带标点、数字写成阿拉伯数字：中文通常按单字切分、标点附在前一个字上（如 `好，`），直接拼接就是原文；英文等有空格的语言按词切分，用空格连接。只有原文有词级时间，`translatedText` 没有。转写完成回调的 `result.segments[].words` 与查询结果一致。长录音词数多，开启后结果体会明显增大，不需要就保持关闭。
 
@@ -378,7 +384,7 @@ recorderB.onPCM { session.sendPCM(side: .b, $0) }
 for try await event in session.events {
     guard case .dualScreen(let side, let targetSide, let utteranceId, let inner) = event else { continue }
     switch inner {
-    case .asrFinal(let text, _, _, _): screen(side).showOriginal(utteranceId, text)
+    case .asrFinal(let text, _, _, _, _): screen(side).showOriginal(utteranceId, text)
     case .translation(let original, let translated, _, _):
         screen(side).showOriginal(utteranceId, original)
         screen(targetSide).showTranslation(utteranceId, translated)
@@ -481,13 +487,28 @@ recorder.onPCM { session.sendPCM(suppressor.process($0)) }
 
 双屏互译单独用 `DualScreenConfig` 和 `dualScreenSession`，发音频和控制方法都要指定 side，见「双屏互译」。
 
+**模型 `aiModel`**：`voiceChat`、`pushToTalk`、`llmOnly` 可选 `gpt-5.4-nano`、`gpt-5.4-mini`、`gpt-6-luna`，需与写法完全一致，省略时用 `gpt-5.4-nano`；`multimodal`、`voiceLive` 填已开通的实时模型。Android 用 `config.aiModel("gpt-6-luna")`，iOS 用 `config.aiModel = "gpt-6-luna"`。
+
+**设备位置 `location`**（`voiceChat`、`pushToTalk`）：问路线、附近、天气、"我在哪"时服务端按这个位置回答。不传时只能按连接 IP 粗略定位，误差可能到城市级别，路线、打车类问题会反问起点。只在建会话时生效，位置变化大时重建会话。坐标系要和坐标来源一致：国内地图 SDK（高德、腾讯）一般是 GCJ02，百度是 BD09，GPS 原始坐标是 WGS84（默认）。
+
+```kotlin
+val config = StreamConfig.voiceChat("zh-CN")
+    .location(22.54, 113.95, StreamConfig.CoordType.GCJ02)
+```
+
+```swift
+var config = StreamConfig.voiceChat(language: "zh-CN")
+config.location = StreamConfig.Location(latitude: 22.54, longitude: 113.95, coordType: .gcj02)
+```
+
 ### 事件
 
 | 事件 | 含义 |
 |---|---|
 | `Ready` / `Started` / `Stopped(reason)` | 会话就绪 / 开始收音 / 本轮结束 |
-| `AsrPartial` / `AsrFinal` | 识别中间结果 / 一句话的最终结果（可带说话人、逐词时间戳） |
+| `AsrPartial` / `AsrFinal` | 识别中间结果 / 一句话的最终结果（可带说话人、逐词时间戳）；push-to-talk 松手后 `captureComplete` 为 true 的那条是整次收音的合并定稿，替换本轮已显示的分段，不要追加 |
 | `Translation` | 一句话的原文和译文 |
+| `Other("translation_interim", payload)` | 仅 `speechProvider = "microsoft-stream"`：边说边刷新的原文（`original`）和临时译文（`translated`）。这种模式不发 `AsrPartial`，要实时显示就处理这个事件 |
 | `LlmDelta` / `LlmDone` | 大模型回复增量 / 本轮回复结束 |
 | `AssistantTranscript(text, isFinal)` | 实时语音大模型的回复文字 |
 | `TtsAudio` | 播报音频分片 |
@@ -495,9 +516,33 @@ recorder.onPCM { session.sendPCM(suppressor.process($0)) }
 | `AudioInterrupt` | 立即停止播放并清空队列（例如用户插话） |
 | `UserSpeech(speaking)` | 检测到用户开始 / 停止说话 |
 | `ToolCalls` | 大模型调用了客户端工具（已由 SDK 自动执行，仅供展示） |
-| `ServerError` | 会话内的错误，连接不一定断开 |
+| `DeviceCommand(cmd, taskId, arguments)` | 内置工具要设备执行的指令，如定闹钟、记日程、控制家居，见下文 |
+| `ServerError` | 会话内的错误，连接不一定断开。带 `connectionId` 和 `traceId`，反馈问题时用，见[反馈问题](#反馈问题) |
 
 iOS 的事件名是对应的小写形式（`.ready`、`.asrPartial` ……）。
+
+**设备指令 `DeviceCommand`**：用户说"明天七点叫我""下午三点提醒我开会"时，服务端下发指令，由 App 自己设闹钟、写日程。设备不回执，服务端只知道已下发。时间以 `time_timestamp`（毫秒）为准，`time` 是模型给出的时间文本，格式不固定。提醒内容统一取 `label`（没有时为 null / nil）。
+
+| `cmd` | `arguments` |
+|---|---|
+| `self.set_alarm` | `time`、`time_timestamp`（毫秒），说了提醒内容时有 `label` |
+| `self.schedule_assistant` | `time`、`time_timestamp`、`event`、`location`、`person`、`label`（同 `event`） |
+| `self.smart_home_control` | `action`、`deviceType`、`deviceName`、`value` |
+
+```kotlin
+is StreamEvent.DeviceCommand -> when (event.cmd) {
+    "self.set_alarm" -> alarms.set(event.arguments.getLong("time_timestamp"), event.label)
+    "self.schedule_assistant" -> calendar.add(event.arguments.getLong("time_timestamp"), event.label)
+}
+```
+
+```swift
+case .deviceCommand(let command) where command.cmd == "self.set_alarm":
+    let ms = (command.arguments["time_timestamp"] as? NSNumber)?.int64Value
+    alarms.set(atMillis: ms, label: command.label)
+```
+
+字幕、提词跟读、会议记录等需要实时出字的界面，应显示 `AsrPartial`（流式翻译为 `translation_interim`）。`AsrFinal` 和 `Translation` 要等说话人停顿后才下发，语速快、停顿短时会憋成一长句，只显示它们会感觉要停好几秒才出字。
 
 #### 本轮结束原因 `StopReason`
 
@@ -576,6 +621,32 @@ config.tools = [ClientTool(name: "volume_up", description: "用户想把声音�
 
 语音会话失败（`onFailure` / `events` 抛错）后不可再用，需要新建会话。
 
+**语音会话握手被拒**：`kind` 一律是 `SIGNATURE_INVALID`（iOS `.signatureInvalid`），具体原因看 `authErrorCode`（服务端响应头 `X-Auth-Error-Code`）。常见值：
+
+| `authErrorCode` | 原因 | 建议处理 |
+|---|---|---|
+| `TIMESTAMP_EXPIRED` | 手机时间与服务器相差超过 5 分钟 | 提示用户校准系统时间，或先调一次 REST 让 SDK 自动校准 |
+| `SIGNATURE_INVALID` / `SECRET_NOT_CONFIGURED` | 签名不对 / 服务端没配设备密钥 | 检查 deviceId、secret 是否匹配 |
+| `DEVICE_NOT_FOUND` / `MAC_MISMATCH` | 设备不存在 / MAC 不匹配 | 重新注册设备 |
+| `DEVICE_INACTIVE` / `DEVICE_EXPIRED` / `PRODUCT_NOT_FOUND` / `PRODUCT_DISABLED` | 设备未激活 / 授权到期 / 产品不存在或已停用 | 联系我们 |
+| `API_KEY_INVALID` | API Key 无效（仅 API Key 方式） | 从你的服务端重新获取 key |
+| `NONCE_REPLAY` / `SERVER_BUSY` / `INTERNAL_ERROR` | 重放 / 服务繁忙 / 服务端异常 | 稍后重试 |
+
+其他取值见 `authErrorCode` 的代码注释；服务端以后可能新增取值，不认识的按 `SIGNATURE_INVALID` 处理。旧版服务端不带这个头，此时为 null / nil。
+
+### 反馈问题
+
+向我们反馈问题时，请带上下面的标识，我们可以据此直接查到服务端的完整记录。建议在 App 的错误日志里一并记录。
+
+| 场景 | 标识 | 从哪里取 |
+|---|---|---|
+| REST 调用失败 | `requestId` | `XfException.requestId` / `XfError.requestId` |
+| 语音会话 | `connectionId` | `session.connectionId`（收到 `Ready` 后有值）；会话失败时也在 `XfException.connectionId` / `XfError.connectionId` 里 |
+| 语音会话内报错 | `connectionId` + `traceId` | `ServerError` 事件的同名字段。`traceId` 定位到出错的那一轮；不属于任何一轮的错误（如配置阶段）没有 `traceId` |
+| 长音频转写 | `taskId` | 创建任务的返回值 |
+
+拿不到时这些字段为 null（iOS 为 nil），例如网络不通、握手被拒时还没有连接 ID。
+
 ## 资源释放
 
 - 会话不用时调用 `close()`。
@@ -592,7 +663,24 @@ GitHub 仓库 https://github.com/JieChengLiu/xf-sdk 里：
 
 ## 版本
 
-当前版本 `0.6.7`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+当前版本 `0.7.0`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+
+### 0.7.0
+
+**不兼容改动，升级时需要改代码：**
+
+- iOS：`.asrFinal` 新增关联值 `captureComplete`，解构写法改为 `case .asrFinal(let text, _, _, _, let captureComplete)`（或用 `_` 忽略）。
+- iOS：`StreamEvent` 新增 `.deviceCommand`，`switch event` 没有 `default` 分支的要补上。
+- 设备指令（`type=device_command`）以前作为 `Other("device_command", payload)` / `.other` 下发，现在是 `DeviceCommand` / `.deviceCommand`。按 `Other` 处理过它的要改。
+
+**新增：**
+
+- 设备指令事件 `DeviceCommand(cmd, taskId, arguments)` / `.deviceCommand`：定闹钟、记日程、控制家居，提醒内容取 `label`，见[事件](#事件)。
+- 设备位置 `StreamConfig.location`：坐标系支持 WGS84 / GCJ02 / BD09，问路线、附近、天气、"我在哪"时按这个位置回答，见[会话类型](#会话类型)。
+- 握手被拒时带出具体原因 `XfException.authErrorCode` / `XfError.authErrorCode`（如 `TIMESTAMP_EXPIRED`、`DEVICE_EXPIRED`），`kind` 仍是 `SIGNATURE_INVALID`，见[错误处理](#错误处理)。
+- 长音频转写 `TranscriptionRequest.languageIdMode`：`"single"` 或 `"continuous"`（默认），只在传了 `candidateLanguages` 时生效。
+- push-to-talk 松手后的合并定稿：`AsrFinal.captureComplete` 为 true 时替换本轮已显示的分段，不要追加。
+- 反馈 ID：`XfException` / `XfError` 带 `requestId`、`connectionId`、`traceId`，`ServerError` 事件带 `connectionId`、`traceId`，`session.connectionId` 可直接取，见[反馈问题](#反馈问题)。
 
 ### 0.6.7
 

@@ -55,6 +55,29 @@ final class SignerTests: XCTestCase {
         XCTAssertEqual(XfError.fromServer(code: 500, message: "Quota exceeded: daily").kind, .quotaExceeded)
         XCTAssertEqual(XfError.fromServer(code: 500, message: "翻译失败: timeout").kind, .serverError)
     }
+
+    func testFeedbackIds() {
+        guard case .serverError(let message, let code, let connectionId, let traceId)? = StreamEvent.parse([
+            "connectionId": "conn-1", "traceId": "trace-9", "type": "error", "message": "识别失败", "code": "ASR_FAILED",
+        ]) else { return XCTFail("expected serverError") }
+        XCTAssertEqual(message, "识别失败")
+        XCTAssertEqual(code, "ASR_FAILED")
+        XCTAssertEqual(connectionId, "conn-1")
+        XCTAssertEqual(traceId, "trace-9")
+
+        guard case .serverError(_, _, _, let noTrace)? = StreamEvent.parse(["type": "error", "message": "x"]) else {
+            return XCTFail("expected serverError")
+        }
+        XCTAssertNil(noTrace)
+
+        // 已有的标识不覆盖，非 XfError 原样返回
+        let tagged = XfError(kind: .serverError, message: "x").withIds(requestId: "req-1")
+        XCTAssertEqual(tagged.requestId, "req-1")
+        XCTAssertEqual(tagged.withIds(requestId: "req-2", connectionId: "conn-1").requestId, "req-1")
+        XCTAssertTrue(tagged.description.contains("requestId: req-1"))
+        let other = XfError.tag(URLError(.timedOut), requestId: "req-1")
+        XCTAssertNil(other as? XfError)
+    }
 }
 
 final class Xop1FrameTests: XCTestCase {
@@ -112,7 +135,7 @@ final class StreamProtocolTests: XCTestCase {
 
     func testParsesEvents() {
         // push-to-talk / multimodal 文档里 asr_result 用的是 text 字段
-        guard case .asrFinal(let text, let lang, let speaker, let timings)? = StreamEvent.parse([
+        guard case .asrFinal(let text, let lang, let speaker, let timings, let captureComplete)? = StreamEvent.parse([
             "type": "asr_result", "text": "你好", "language": "zh-CN", "speakerId": "Guest-1",
             "wordTimings": [["word": "你好", "startMs": NSNumber(value: 10), "endMs": NSNumber(value: 300)]],
         ]) else {
@@ -122,6 +145,14 @@ final class StreamProtocolTests: XCTestCase {
         XCTAssertEqual(lang, "zh-CN")
         XCTAssertEqual(speaker, "Guest-1")
         XCTAssertEqual(timings, [StreamEvent.WordTiming(word: "你好", startMs: 10, endMs: 300)])
+        XCTAssertFalse(captureComplete)
+
+        guard case .asrFinal(let merged, _, _, _, let complete)? = StreamEvent.parse(
+            ["type": "asr_result", "content": "你好。今天天气怎么样？", "captureComplete": NSNumber(value: true)]) else {
+            return XCTFail("asr_result captureComplete")
+        }
+        XCTAssertEqual(merged, "你好。今天天气怎么样？")
+        XCTAssertTrue(complete)
 
         guard case .translation(_, let translated, _, _)? = StreamEvent.parse(
             ["type": "translation_result", "original": "你好", "translated": "Hello"]) else {

@@ -55,7 +55,7 @@ final class DualScreenTests: XCTestCase {
     }
 
     func testConnectionLevelEventIsNotWrapped() {
-        let event = StreamEvent.serverError(message: "bad", code: nil)
+        let event = StreamEvent.serverError(message: "bad", code: nil, connectionId: nil, traceId: nil)
         guard case .serverError = session().decorate(event, json: ["type": "error", "message": "bad"]) else {
             return XCTFail("connection level error should stay unwrapped")
         }
