@@ -43,6 +43,8 @@ public enum StreamEvent {
     case serverError(message: String, code: String?, connectionId: String?, traceId: String?)
     /// 内置工具要设备执行的指令（type=device_command），如定闹钟、记日程、控制家居，见 `DeviceCommand`。
     case deviceCommand(DeviceCommand)
+    /// 实时字幕分享的事件，见 `ShareEvent`
+    case share(ShareEvent)
     case other(type: String, payload: [String: Any])
     /// 双屏互译里属于某一侧的事件。side 是说话的一侧，targetSide 是译文显示和播放的一侧。
     /// event 是实际内容（`.asrFinal`、`.translation`、`.ttsAudio` 等），流式翻译的中间结果是
@@ -115,6 +117,12 @@ public enum StreamEvent {
         case "error":
             return .serverError(message: json.str("message") ?? "unknown error", code: json.str("code"),
                                 connectionId: json.str("connectionId"), traceId: json.str("traceId"))
+        case "share_started", "share_reset_ok", "share_stopped", "share_recap", "share_summary":
+            return ShareEvent.parse(type, json).map { .share($0) }
+        // 分享出错不影响会话本身，按普通服务端错误下发，code 以 SHARE_ 开头
+        case "share_error":
+            return .serverError(message: json.str("message") ?? "share error", code: json.str("code"),
+                                connectionId: nil, traceId: nil)
         // pong 是心跳回包；tts_chunk 是二进制帧的元信息，由会话与后续二进制帧配对
         case "pong", "tts_chunk": return nil
         default: return .other(type: type, payload: json)

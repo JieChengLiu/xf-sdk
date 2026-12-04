@@ -28,6 +28,7 @@
 | 按住说话 | `client.pushToTalkSession` |
 | 只识别 / 只合成 / 只补全（流式） | `client.asrSession` / `ttsSession` / `llmSession` |
 | 多模态 / 实时语音大模型 | `client.multimodalSession` / `voiceLiveSession` |
+| 实时字幕分享（观众扫码看字幕，可定时小结、结束后整场总结） | 会话的 `shareStart` / `shareReset` / `shareStop` |
 | 客户端工具（让大模型调用 App 本地能力） | `ClientTool` |
 | 端侧降噪（16kHz PCM） | `NoiseSuppressor`（Android 在 `com.xfusion.sdk.audio` 包） |
 
@@ -51,7 +52,7 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.xfusion.sdk:xf-sdk-core:0.7.0")
+    implementation("com.xfusion.sdk:xf-sdk-core:0.8.0")
 }
 ```
 
@@ -72,7 +73,7 @@ Xcode → File → Add Package Dependencies，填：
 https://github.com/JieChengLiu/xf-sdk
 ```
 
-版本选 `0.7.0` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
+版本选 `0.8.0` 或 Up to Next Minor，添加 `XfCore` 到你的 Target。用语音功能需要在 Info.plist 加 `NSMicrophoneUsageDescription`。
 
 ## 快速开始
 
@@ -566,6 +567,52 @@ is StreamEvent.Stopped -> when (event.stopReason) {
 
 出错不走 `Stopped`：会话内错误是 `ServerError`，鉴权失败、会话冲突等会直接断开连接，要分别处理。
 
+### 实时字幕分享
+
+识别 / 翻译类会话（`voiceSession`、`asrSession`、`pushToTalkSession`、`dualScreenSession` 等）可以把字幕实时分享出去：观众扫二维码在浏览器里看，不用装 App。需要后台给公司开通字幕分享，未开通时收到 code 为 `SHARE_NOT_ENABLED` 的 `ServerError`。
+
+| 方法 | 结果事件 |
+|---|---|
+| `shareStart(ShareOptions)` | `ShareEvent.Started`：`watchUrl` 直接生成二维码；双通道互译另有按两侧语言区分的 `watchUrls`（key 为 `A` / `B`） |
+| `shareReset(kickViewers)` | `ShareEvent.Started`（`reset` 为 true）：旧分享码全部作废，换新码；`kickViewers` 为 true 时正在看的观众立即断开 |
+| `shareStop()` | `ShareEvent.Stopped`：开了整场总结且有字幕时带 `summaryId` |
+
+分享事件包在 `StreamEvent.Share(event)`（iOS `.share(event)`）里；分享出错走 `ServerError`，code 以 `SHARE_` 开头，不影响会话本身。
+
+`ShareOptions` 全部可选：
+
+| 参数 | 说明 |
+|---|---|
+| `maxViewers` | 同时观看人数上限，默认 200 |
+| `allowReshare` | 观众能否再转发，默认 true |
+| `ttlSeconds` | 分享有效期，默认 4 小时，最长 24 小时 |
+| `roomId` | 断线重连后传上一次 `Started.roomId`，续用原分享码，观众不用重新扫码 |
+| `summary` | true：分享结束时生成整场总结，自动选模板（会议、课堂、访谈等），带标题和思维导图 |
+| `summaryTemplates` | 指定整场总结模板代码（如 `meeting`、`todo`），非空时代替 `summary` |
+| `summaryIntervalMinutes` | 定时小结间隔（1~60 分钟）：每隔这么久把这段时间说的内容总结成几条要点，以 `ShareEvent.Recap` 下发，观众同时收到；这段时间内容太少时跳过 |
+| `summaryLanguage` | 小结语言，默认跟字幕内容的语言一致 |
+
+整场总结需要几十秒生成，生成好后如果会话还连着会收到 `ShareEvent.Summary`（`status` 为 `completed` 时 `items` 是总结正文，`type` 为 `mindmap` 的是思维导图）；观众页也会显示，并可翻译成观众的语言。总结保留 24 小时。小结和总结按大模型总结用量计费，观众翻译按文本翻译字数计费。
+
+```kotlin
+session.shareStart(ShareOptions(summary = true, summaryIntervalMinutes = 5))
+
+is StreamEvent.Share -> when (val e = event.event) {
+    is ShareEvent.Started -> showQrCode(e.watchUrl)
+    is ShareEvent.Recap -> recapList.add(e.text)
+    is ShareEvent.Stopped -> hideQrCode()
+    is ShareEvent.Summary -> if (e.status == "completed") showSummary(e.title, e.items)
+}
+```
+
+```swift
+session.shareStart(ShareOptions(summary: true, summaryIntervalMinutes: 5))
+
+case .share(.started(let started)): showQRCode(started.watchUrl)
+case .share(.recap(let recap)): recaps.append(recap.text)
+case .share(.summary(let summary)) where summary.status == "completed": showSummary(summary)
+```
+
 ## 客户端工具
 
 让大模型在对话中调用 App 的本地能力（调音量、放音乐、发消息……）。在 config 里注册工具，SDK 会自动上报工具列表、执行你的 handler 并回传结果：
@@ -663,7 +710,12 @@ GitHub 仓库 https://github.com/JieChengLiu/xf-sdk 里：
 
 ## 版本
 
-当前版本 `0.7.0`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+当前版本 `0.8.0`。`0.x` 期间小版本可能有不兼容改动，升级前请查看更新说明。
+
+### 0.8.0
+
+- iOS：`StreamEvent` 新增 `.share`，`switch event` 没有 `default` 分支的要补上。
+- 新增实时字幕分享：会话的 `shareStart` / `shareReset` / `shareStop`，事件 `StreamEvent.Share` / `.share`；`ShareOptions` 支持定时小结（`summaryIntervalMinutes`）和结束后整场总结（`summary` / `summaryTemplates`），见[实时字幕分享](#实时字幕分享)。以前分享帧作为 `Other("share_started", payload)` 等下发，按 `Other` 处理过的要改。
 
 ### 0.7.0
 
